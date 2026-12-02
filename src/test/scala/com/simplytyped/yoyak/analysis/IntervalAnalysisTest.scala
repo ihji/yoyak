@@ -44,9 +44,67 @@ class IntervalAnalysisTest extends AnyFunSuite with Matchers {
     """)
     val heads = CFG.traverse.findLoopheads(cfg)
     heads should have size 1
-    val atHead = new IntervalAnalysis(cfg).run().get(heads.head)
+    val atHead = new IntervalAnalysis(cfg).run(withNarrowing = false).get(heads.head)
     atHead.get(Local("x")) shouldBe AbsArith[Interval](Interv.in(IInt(1), IInf))
     atHead.get(Local("stable")) shouldBe AbsArith[Interval](Interv.of(7))
+  }
+
+  test("a guarded counter recovers its exact exit after widening") {
+    val cfg = cfgFor("x = 0; while (x < 100) { x = x + 1; } return x;")
+    val head = CFG.traverse.findLoopheads(cfg).head
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    val analysis = new IntervalAnalysis(cfg)
+    val ascent = analysis.run(withNarrowing = false)
+    val descent = analysis.run()
+    ascent.get(head).get(Local("x")) shouldBe AbsArith(Interv.in(IInt(0), IInf))
+    ascent.get(exit).get(Local("x")) shouldBe AbsArith(Interv.in(IInt(100), IInf))
+    descent.get(head).get(Local("x")) shouldBe AbsArith(Interv.in(IInt(0), IInt(100)))
+    descent.get(exit).get(Local("x")) shouldBe AbsArith(Interv.of(100))
+  }
+
+  test("assignments on an infeasible branch cannot resurrect it") {
+    val cfg = cfgFor("x = 1; if (x > 1) { x = 99; } else { x = 3; } return x;")
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    new IntervalAnalysis(cfg).run(withNarrowing = false).get(exit).get(Local("x")) shouldBe
+      AbsArith(Interv.of(3))
+  }
+
+  test("an interior disequality retains both feasible ends of an interval") {
+    val cfg = cfgFor("""
+      if (flag > 0) { x = 0; } else { x = 2; }
+      if (x != 1) { y = x; } else { y = 1; }
+      return y;
+    """)
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    val result = new IntervalAnalysis(cfg).run().get(exit)
+    result.get(Local("y")) shouldBe AbsArith(Interv.in(IInt(0), IInt(2)))
+  }
+
+  test("initial input reaches the exit when a loop executes zero times") {
+    val cfg = cfgFor("x = 101; while (x < 100) { x = x + 1; } return x;")
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    new IntervalAnalysis(cfg).run().get(exit).get(Local("x")) shouldBe AbsArith(Interv.of(101))
+  }
+
+  test("strict comparison at Int.MaxValue cannot wrap the lower bound") {
+    val cfg = cfgFor("if (flag > 2147483647) { x = 1; } else { x = 2; } return x;")
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    new IntervalAnalysis(cfg).run().get(exit).get(Local("x")) shouldBe AbsArith(Interv.of(2))
+  }
+
+  test("a taken-edge assume at a join does not filter the fall-through assignment") {
+    import com.simplytyped.yoyak.il.CommonIL.{Method, MethodSig}
+    import com.simplytyped.yoyak.il.CommonIL.Statement.{Assign, If, Target}
+    import com.simplytyped.yoyak.il.CommonIL.Value.{BinOp, CondBinExp, IntegerConstant}
+    val x = Local("x")
+    val ret = Return(Some(x))
+    val branch = If(CondBinExp(x, BinOp.==, IntegerConstant(0)), new Target().setStmt(ret))
+    val method = Method(MethodSig.dummy, List(
+      Assign(x, IntegerConstant(1)), branch, Assign(x, IntegerConstant(2)), ret
+    ))
+    val cfg = new CommonILToCFG().transform(method)
+    val exit = cfg.nodes.find(_.data.getStmts.contains(ret)).get
+    new IntervalAnalysis(cfg).run().get(exit).get(x) shouldBe AbsArith(Interv.of(2))
   }
 
   test("simple test") {

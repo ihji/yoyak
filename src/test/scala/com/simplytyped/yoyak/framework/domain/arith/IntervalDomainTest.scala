@@ -25,6 +25,19 @@ class IntervalDomainTest extends AnyFunSuite with Matchers {
     Interv.in(IInt(0), IInf)
   )
 
+  test("narrowing recovers only unbounded endpoints and stays between its operands") {
+    val narrow = IntervalInt.narrowing
+    narrow.><(Interv.in(IInt(0), IInf), interval(1, 100)) shouldBe interval(0, 100)
+    narrow.><(Interv.in(IInfMinus, IInt(0)), interval(-100, -1)) shouldBe interval(-100, 0)
+    narrow.><(IntervTop, interval(1, 3)) shouldBe interval(1, 3)
+    for (old <- samples; candidate <- samples if arithOps.lteqv(candidate, old)) {
+      val next = narrow.><(old, candidate)
+      arithOps.lteqv(candidate, next) shouldBe true
+      arithOps.lteqv(next, old) shouldBe true
+      narrow.><(next, candidate) shouldBe next
+    }
+  }
+
   test("bottom and top bound every interval") {
     samples.foreach { value =>
       arithOps.lteqv(IntervBottom, value) should be(true)
