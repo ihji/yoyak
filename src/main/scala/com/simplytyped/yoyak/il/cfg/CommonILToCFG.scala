@@ -67,25 +67,24 @@ class CommonILToCFG {
     finalOutput.map { BasicBlock.apply(methodSig) }.toList
   }
   def insertAssume(cfg: CFG): CFG = {
+    var result = cfg
     cfg.nodes.foreach { node =>
       node.data.getStmts.last match {
-        case If(cond, target) =>
-          val nexts = cfg.getNexts(node)
-          if (nexts.size == 2) {
-            nexts.foreach { n =>
-              if (n.data.getStmts.find { _ == target.getStmt }.nonEmpty) {
-                val newStmts = Assume(cond) :: n.data.getStmts
-                n.data.setStmts(newStmts)
-              } else {
-                val newStmts = Assume(cond.negate) :: n.data.getStmts
-                n.data.setStmts(newStmts)
-              }
+        case If(cond, target) if cfg.getNexts(node).size == 2 =>
+          cfg.getNexts(node).foreach { successor =>
+            val taken = successor.data.getStmts.contains(target.getStmt)
+            val assume = Assume(if (taken) cond else cond.negate)
+            if (cfg.getPrevs(successor).size == 1) {
+              successor.data.setStmts(assume :: successor.data.getStmts)
+            } else {
+              val guard = BasicBlock(BasicBlock.getMethodSig(node).get)(List(assume))
+              result = result.removeEdge(node, successor).addEdge(node, guard).addEdge(guard, successor)
             }
           }
-        case _ => // do nothing
+        case _ =>
       }
     }
-    cfg
+    result
   }
   def removeIfandGoto(cfg: CFG): CFG = {
     cfg.nodes.foreach { node =>

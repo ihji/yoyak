@@ -1,7 +1,7 @@
 package com.simplytyped.yoyak.framework.algo
 
 import com.simplytyped.yoyak.framework.domain.{MapDom, LatticeOps}
-import com.simplytyped.yoyak.framework.semantics.Widening
+import com.simplytyped.yoyak.framework.semantics.{Narrowing, Widening}
 import com.simplytyped.yoyak.il.cfg.BasicBlock
 
 trait FlowSensitiveFixedPointComputation[D]
@@ -23,7 +23,8 @@ trait FlowSensitiveFixedPointComputation[D]
   }
 
   def computeFixedPoint(
-      startNodes: List[BasicBlock]
+      startNodes: List[BasicBlock],
+      narrowing: Option[Narrowing[D]] = None
   )(implicit widening: Option[Widening[D]] = None): MapDom[BasicBlock, D] = {
     worklist.add(startNodes: _*)
     var map = MapDom.empty[BasicBlock, D]
@@ -33,18 +34,30 @@ trait FlowSensitiveFixedPointComputation[D]
       val prev           = getInput(map, prevInputs)
       val (mapOut, next) = work(map, prev, bb)
       val orig           = map.get(bb)
-      val isStable       = ops.partialCompare(next, orig)
-      if (isStable.isNaN) {
-        // XXX: abstract transfer function is not distributive. should report this error.
-        println("error: abs. transfer func. is not distributive")
-      }
-      if (isStable > 0) {
-        val widened = if (widening.nonEmpty) {
-          doWidening(widening.get)(orig, next, bb)
-        } else next
+      val order = ops.partialCompare(next, orig)
+      if (order > 0 || order.isNaN) {
+        val grown = if (order.isNaN) ops.\/(orig, next) else next
+        val widened = widening.fold(grown)(w => doWidening(w)(orig, grown, bb))
         map = mapOut.update(bb -> widened)
         val nextWork = getNextBlocks(bb)
         worklist.add(nextWork: _*)
+      }
+    }
+    // All reachable equations need an initial visit, including stable successors of loop heads.
+    narrowing.foreach { narrow =>
+      worklist.add(map.keySet.toSeq: _*)
+      while (worklist.size() > 0) {
+        val bb = worklist.pop().get
+        val old = map.get(bb)
+        val input = getInput(map, memoryFetcher(map, bb))
+        val (_, candidate) = work(map, input, bb)
+        if (ops.partialCompare(candidate, old) < 0) {
+          val refined = narrow.><(old, candidate)
+          if (ops.partialCompare(refined, old) < 0) {
+            map = if (ops.isBottom(refined)) map.remove(bb) else map.update(bb -> refined)
+            worklist.add(getNextBlocks(bb): _*)
+          }
+        }
       }
     }
     map
