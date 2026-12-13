@@ -2,7 +2,7 @@ package com.simplytyped.yoyak.framework.domain.arith
 
 import com.simplytyped.yoyak.framework.domain.arith.Interval._
 import com.simplytyped.yoyak.framework.domain.ArithmeticOps
-import com.simplytyped.yoyak.framework.semantics.Widening
+import com.simplytyped.yoyak.framework.semantics.{Narrowing, Widening}
 import com.simplytyped.yoyak.il.CommonIL.Value.{IntegerConstant, Constant}
 
 import scala.util.Sorting
@@ -206,6 +206,16 @@ object IntervalInt {
             }
         }
     }
+  // The descending solver supplies candidate <= previous.
+  val narrowing: Narrowing[Interval] = (previous, candidate) =>
+    (previous, candidate) match {
+      case (_, IntervBottom) => IntervBottom
+      case (IntervTop, next) => next
+      case (Interv(lo, hi), Interv(nextLo, nextHi)) =>
+        Interv.in(if (lo == IInfMinus) nextLo else lo, if (hi == IInf) nextHi else hi)
+      case _ => previous
+    }
+
   implicit val widening: Widening[Interval] = new Widening[Interval] {
     override def <>(x: Interval, y: Interval): Interval = {
       (x, y) match {

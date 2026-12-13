@@ -56,14 +56,33 @@ class CommonILTransform {
 
     }
   }
+  // Branch targets in this frontend are the false arm or the loop exit.
+  private def falseGuard(cond: CIL.Value): (Value.CondBinExp, List[Statement.CoreStmt]) = {
+    def operand(v: CIL.Value): (Value.t, List[Statement.CoreStmt]) = v match {
+      case CIL.CInteger(k) => (Value.IntegerConstant(k), Nil)
+      case _ => transformValue(v)
+    }
+    def booleanGuard = {
+      val (v, before) = transformValue(cond)
+      (Value.CondBinExp(v, Value.BinOp.!=, Value.BooleanConstant(true)), before)
+    }
+    cond match {
+      case CIL.BinExp(left, op, right) => transformOp(op) match {
+        case cmp: Value.BinOp.CondOp =>
+          val (l, beforeL) = operand(left)
+          val (r, beforeR) = operand(right)
+          (Value.CondBinExp(l, cmp, r).negate, beforeL ++ beforeR)
+        case _ => booleanGuard
+      }
+      case _ => booleanGuard
+    }
+  }
   def transformStmt(
       methodSigMap: Map[String, MethodSig]
   )(stmt: CIL.CILStmt): List[Statement.CoreStmt] = {
     stmt match {
       case CIL.If(cond, thenBlock, elseBlock) =>
-        val (condLoc, condStmt) = transformValue(cond)
-        val condExp =
-          Value.CondBinExp(condLoc, Value.BinOp.!=, Value.BooleanConstant(true))
+        val (condExp, condStmt) = falseGuard(cond)
         val thenB     = thenBlock.stmts.flatMap { transformStmt(methodSigMap) }
         val elseB     = elseBlock.stmts.flatMap { transformStmt(methodSigMap) }
         val targetNop = Statement.Nop()
@@ -76,9 +95,7 @@ class CommonILTransform {
           targetNop
         ) ++ elseB ++ List(lastNop)
       case CIL.While(cond, loop) =>
-        val (condLoc, condStmt) = transformValue(cond)
-        val condExp =
-          Value.CondBinExp(condLoc, Value.BinOp.!=, Value.BooleanConstant(true))
+        val (condExp, condStmt) = falseGuard(cond)
         val loopB    = loop.stmts.flatMap { transformStmt(methodSigMap) }
         val lastNop  = Statement.Nop()
         val firstNop = Statement.Nop()

@@ -2,7 +2,7 @@ package com.simplytyped.yoyak.framework.domain.mem
 
 import com.simplytyped.yoyak.framework.domain._
 import com.simplytyped.yoyak.framework.domain.mem.MemElems._
-import com.simplytyped.yoyak.framework.semantics.Widening
+import com.simplytyped.yoyak.framework.semantics.{Narrowing, Widening}
 
 class MemDom[A, D](implicit
     val arithOps: ArithmeticOps[A],
@@ -41,6 +41,21 @@ object MemDom {
         newMemDom
       }
     }
+
+  def narrowArithmetic[A: ArithmeticOps, D: LatticeWithTopOps](
+      narrow: Narrowing[A]
+  ): Narrowing[MemDom[A, D]] = (previous, candidate) => {
+    val result = new MemDom[A, D]
+    result.rawMap = candidate.rawMap.foldLeft(result.rawMap) { case (map, (addr, next)) =>
+      val value = (previous.rawMap.get(addr), next) match {
+        case (AbsArith(old), AbsArith(fresh)) => AbsArith(narrow.><(old, fresh))
+        case (AbsTop, _) => next
+        case (old, _) => old
+      }
+      map.update(addr -> value)
+    }
+    result
+  }
 
   def ops[A: ArithmeticOps, D: LatticeWithTopOps] =
     new LatticeOps[MemDom[A, D]] {
