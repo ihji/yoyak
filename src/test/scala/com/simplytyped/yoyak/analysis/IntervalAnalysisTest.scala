@@ -62,6 +62,25 @@ class IntervalAnalysisTest extends AnyFunSuite with Matchers {
     descent.get(exit).get(Local("x")) shouldBe AbsArith(Interv.of(100))
   }
 
+  test("narrowing refines a division after a widened counter and a mixed-sign join") {
+    val cfg = cfgFor("""
+      x = 1;
+      while (x < 4) { x = x + 1; }
+      if (flag > 0) { d = -2; } else { d = 2; }
+      q = x / d;
+      return q;
+    """)
+    val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get
+    val analysis = new IntervalAnalysis(cfg)
+    val ascent = analysis.run(withNarrowing = false).get(exit)
+    val descent = analysis.run().get(exit)
+    ascent.get(Local("q")) shouldBe AbsArith[Interval](
+      Interv.in(IInfMinus, IInf)
+    )
+    descent.get(Local("x")) shouldBe AbsArith[Interval](Interv.of(4))
+    descent.get(Local("q")) shouldBe AbsArith[Interval](Interv.in(IInt(-4), IInt(4)))
+  }
+
   test("assignments on an infeasible branch cannot resurrect it") {
     val cfg = cfgFor("x = 1; if (x > 1) { x = 99; } else { x = 3; } return x;")
     val exit = cfg.nodes.find(_.data.getStmts.exists(_.isInstanceOf[Return])).get

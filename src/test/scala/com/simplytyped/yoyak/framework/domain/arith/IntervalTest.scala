@@ -51,7 +51,8 @@ class IntervalTest extends AnyFunSuite with Matchers {
   test("sub operation 3") {
     val interv1 = Interv.in(IInfMinus, IInt(3))
     val interv2 = Interv.of(100)
-    val interv3 = Interv.in(IInfMinus, IInt(-97))
+    // Int.MinValue - 100 wraps, so the mathematical bound is unsound.
+    val interv3 = IntervTop
     arithOps.-(interv1, interv2) should be(interv3)
   }
   test("sub operation 4") {
@@ -63,7 +64,8 @@ class IntervalTest extends AnyFunSuite with Matchers {
   test("sub operation 5") {
     val interv1 = Interv.in(IInfMinus, IInt(32))
     val interv2 = Interv.in(IInt(100), IInf)
-    val interv3 = Interv.in(IInfMinus, IInt(-68))
+    // Both unbounded operands include pairs whose difference wraps.
+    val interv3 = IntervTop
     arithOps.-(interv1, interv2) should be(interv3)
   }
   test("mult operation 1") {

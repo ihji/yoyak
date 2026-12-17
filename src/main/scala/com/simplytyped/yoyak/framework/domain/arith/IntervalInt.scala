@@ -11,69 +11,122 @@ object IntervalInt {
   implicit val arithOps: ArithmeticOps[Interval] { type Concrete = Int } =
     new ArithmeticOps[Interval] {
       type Concrete = Int
-      override def +(lhs: Interval, rhs: Interval): Interval = {
-        (lhs, rhs) match {
-          case (IntervBottom, _) => IntervBottom
-          case (_, IntervBottom) => IntervBottom
-          case (IntervTop, _)    => IntervTop
-          case (_, IntervTop)    => IntervTop
-          case (Interv(lb1, ub1), Interv(lb2, ub2)) =>
+      private type Bounds = (IntWithInfMinus, IntWithInf)
+
+      private def bounds(i: Interval): Option[Bounds] = i match {
+        case IntervBottom      => None
+        case IntervTop         => Some((IInfMinus, IInf))
+        case Interv(lo, hi)    => Some((lo, hi))
+      }
+
+      // Infinities represent unknown Int bounds, not values outside the JVM Int range.
+      private def machineBound(bound: IntWithInfs): Long = bound match {
+        case IInfMinus => Int.MinValue.toLong
+        case IInf      => Int.MaxValue.toLong
+        case IInt(v)   => v.toLong
+      }
+
+      private def binary(lhs: Interval, rhs: Interval)(
+          op: (Bounds, Bounds) => Interval
+      ): Interval =
+        (bounds(lhs), bounds(rhs)) match {
+          case (Some(left), Some(right)) => op(left, right)
+          case _                         => IntervBottom
+        }
+
+      // Long accommodates the mathematical result of any two Int operands.
+      // For division, the caller must first restrict the divisor to one nonzero sign.
+      // If a non-singleton operation may wrap, keep both extremes by returning Top
+      // instead of treating wrapped corner values as mathematical extrema.
+      private def checked(left: Bounds, right: Bounds)(
+          op: (Long, Long) => Long
+      )(normal: => Interval): Interval = {
+        val a = machineBound(left._1)
+        val b = machineBound(left._2)
+        val c = machineBound(right._1)
+        val d = machineBound(right._2)
+        val results = Array(op(a, c), op(a, d), op(b, c), op(b, d))
+        if (a == b && c == d) Interv.of(results.head.toInt)
+        else if (results.exists(v => v < Int.MinValue || v > Int.MaxValue))
+          IntervTop
+        else normal
+      }
+
+      private def hull(values: Array[IntWithInfs]): Interval = {
+        Sorting.quickSort(values)
+        Interv.in(
+          values.head.asInstanceOf[IntWithInfMinus],
+          values.last.asInstanceOf[IntWithInf]
+        )
+      }
+
+      override def +(lhs: Interval, rhs: Interval): Interval =
+        binary(lhs, rhs) { (left, right) =>
+          checked(left, right)(_ + _) {
+            val (lb1, ub1) = left
+            val (lb2, ub2) = right
             val newlb = (lb1, lb2) match {
-              /* lb1 + lb2 */
               case (IInfMinus, _)       => IInfMinus
               case (_, IInfMinus)       => IInfMinus
               case (IInt(v1), IInt(v2)) => IInt(v1 + v2)
             }
             val newub = (ub1, ub2) match {
-              /* ub1 + ub2 */
               case (IInf, _)            => IInf
               case (_, IInf)            => IInf
               case (IInt(v1), IInt(v2)) => IInt(v1 + v2)
             }
             Interv.in(newlb, newub)
-        }
-      }
-
-      override def /(lhs: Interval, rhs: Interval): Interval = {
-        def divBound(a: IntWithInfs, b: IntWithInfs): Option[IntWithInfs] = {
-          (a, b) match {
-            case (IInf, IInf)      => Some(IInf)
-            case (IInf, IInfMinus) => Some(IInfMinus)
-            case (IInf, IInt(v)) =>
-              if (v > 0) Some(IInf) else if (v == 0) None else Some(IInfMinus)
-            case (IInfMinus, IInf)      => Some(IInfMinus)
-            case (IInfMinus, IInfMinus) => Some(IInf)
-            case (IInfMinus, IInt(v)) =>
-              if (v > 0) Some(IInfMinus) else if (v == 0) None else Some(IInf)
-            case (IInt(_), IInf)      => Some(IInt(0))
-            case (IInt(_), IInfMinus) => Some(IInt(0))
-            case (IInt(v1), IInt(v2)) =>
-              if (v2 != 0) Some(IInt(v1 / v2)) else None
           }
         }
-        (lhs, rhs) match {
-          case (IntervBottom, _) => IntervBottom
-          case (_, IntervBottom) => IntervBottom
-          case (IntervTop, _)    => IntervTop
-          case (_, IntervTop)    => IntervTop
-          case (Interv(lb1, ub1), Interv(lb2, ub2)) =>
-            val values = Array(
+
+      override def /(lhs: Interval, rhs: Interval): Interval = {
+        // The divisor endpoints passed here are never zero.
+        def divBound(a: IntWithInfs, b: IntWithInfs): IntWithInfs =
+          (a, b) match {
+            case (IInf, IInf)           => IInf
+            case (IInf, IInfMinus)      => IInfMinus
+            case (IInf, IInt(v))        => if (v > 0) IInf else IInfMinus
+            case (IInfMinus, IInf)      => IInfMinus
+            case (IInfMinus, IInfMinus) => IInf
+            case (IInfMinus, IInt(v))   => if (v > 0) IInfMinus else IInf
+            case (IInt(_), IInf)        => IInt(0)
+            case (IInt(_), IInfMinus)   => IInt(0)
+            case (IInt(v1), IInt(v2))    => IInt(v1 / v2)
+          }
+
+        def divide(left: Bounds, right: Bounds): Interval =
+          checked(left, right)(_ / _) {
+            val (lb1, ub1) = left
+            val (lb2, ub2) = right
+            hull(Array(
               divBound(lb1, lb2),
               divBound(lb1, ub2),
               divBound(ub1, lb2),
               divBound(ub1, ub2)
-            ).flatten
-            if (values.isEmpty) IntervBottom
-            else {
-              Sorting.quickSort(values)
-              val newlb =
-                values.head
-                  .asInstanceOf[IntWithInfMinus] // this couldn't be IInf
-              val newub =
-                values.last
-                  .asInstanceOf[IntWithInf] // this couldn't be IInfMinus
-              Interv.in(newlb, newub)
-            }
+            ))
+          }
+
+        // Division is monotone in each operand on a fixed-sign divisor interval.
+        // Exclude zero (no normal result) and retain the nearest divisors -1 and 1.
+        binary(lhs, rhs) { (left, right) =>
+          val (lo, hi) = right
+          val negative =
+            if (lo <= IInt(-1)) {
+              val upper = hi match {
+                case IInt(v) if v < 0 => IInt(v)
+                case _                => IInt(-1)
+              }
+              divide(left, (lo, upper))
+            } else IntervBottom
+          val positive =
+            if (hi >= IInt(1)) {
+              val lower = lo match {
+                case IInt(v) if v > 0 => IInt(v)
+                case _                => IInt(1)
+              }
+              divide(left, (lower, hi))
+            } else IntervBottom
+          \/(negative, positive)
         }
       }
 
@@ -84,31 +137,27 @@ object IntervalInt {
         }
       }
 
-      override def -(lhs: Interval, rhs: Interval): Interval = {
-        (lhs, rhs) match {
-          case (IntervBottom, _) => IntervBottom
-          case (_, IntervBottom) => IntervBottom
-          case (IntervTop, _)    => IntervTop
-          case (_, IntervTop)    => IntervTop
-          case (Interv(lb1, ub1), Interv(lb2, ub2)) =>
+      override def -(lhs: Interval, rhs: Interval): Interval =
+        binary(lhs, rhs) { (left, right) =>
+          checked(left, right)(_ - _) {
+            val (lb1, ub1) = left
+            val (lb2, ub2) = right
             val newlb = (lb1, ub2) match {
-              /* lb1 - ub2 */
               case (IInfMinus, _)       => IInfMinus
               case (_, IInf)            => IInfMinus
               case (IInt(v1), IInt(v2)) => IInt(v1 - v2)
             }
             val newub = (ub1, lb2) match {
-              /* ub1 - lb2 */
               case (IInf, _)            => IInf
               case (_, IInfMinus)       => IInf
               case (IInt(v1), IInt(v2)) => IInt(v1 - v2)
             }
             Interv.in(newlb, newub)
+          }
         }
-      }
 
       override def *(lhs: Interval, rhs: Interval): Interval = {
-        def multBound(a: IntWithInfs, b: IntWithInfs): IntWithInfs = {
+        def multBound(a: IntWithInfs, b: IntWithInfs): IntWithInfs =
           (a, b) match {
             case (IInf, IInf)      => IInf
             case (IInf, IInfMinus) => IInfMinus
@@ -122,25 +171,18 @@ object IntervalInt {
             case (IInt(_), IInfMinus) => multBound(b, a)
             case (IInt(v1), IInt(v2)) => IInt(v1 * v2)
           }
-        }
-        (lhs, rhs) match {
-          case (IntervBottom, _) => IntervBottom
-          case (_, IntervBottom) => IntervBottom
-          case (IntervTop, _)    => IntervTop
-          case (_, IntervTop)    => IntervTop
-          case (Interv(lb1, ub1), Interv(lb2, ub2)) =>
-            val values = Array(
+
+        binary(lhs, rhs) { (left, right) =>
+          checked(left, right)(_ * _) {
+            val (lb1, ub1) = left
+            val (lb2, ub2) = right
+            hull(Array(
               multBound(lb1, lb2),
               multBound(lb1, ub2),
               multBound(ub1, lb2),
               multBound(ub1, ub2)
-            )
-            Sorting.quickSort(values)
-            val newlb =
-              values.head.asInstanceOf[IntWithInfMinus] // this couldn't be IInf
-            val newub =
-              values.last.asInstanceOf[IntWithInf] // this couldn't be IInfMinus
-            Interv.in(newlb, newub)
+            ))
+          }
         }
       }
 
