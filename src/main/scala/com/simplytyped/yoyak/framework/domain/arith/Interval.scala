@@ -32,7 +32,7 @@ object Interval {
         case (IInfMinus, _)         => -1
         case (IInt(_), IInf)        => -1
         case (IInt(_), IInfMinus)   => 1
-        case (IInt(v1), IInt(v2))   => v1 - v2
+        case (IInt(v1), IInt(v2))   => java.lang.Integer.compare(v1, v2)
       }
     }
   }
